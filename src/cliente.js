@@ -25,12 +25,13 @@ const renovar = () => (renovando ??= (async () => {
 async function api(ruta, op = {}, otra = true) {
   let r
   try {
-    r = await fetch('/api/' + ruta, { ...op, headers: { 'Content-Type': 'application/json', ...op.headers }, credentials: 'same-origin', cache: 'no-store' })
+    r = await fetch('/api/' + ruta, { ...op, headers: { ...(op.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }), ...op.headers }, credentials: 'same-origin', cache: 'no-store' })
   } catch { throw { code: 'unavailable', texto: 'No hay conexión. Lo que escribiste sigue acá: probá de nuevo.' } }
   const b = await r.json().catch(() => ({}))
   if (r.ok) return b
   if (r.status === 401 && yo && otra && (await renovar())) return api(ruta, op, false)
   if (r.status === 401 && yo) pantalla('entrar', 'Tu sesión venció. Entrá de nuevo para seguir donde estabas.')
+  if (r.status === 413 && !b.error) b.error = 'El archivo es demasiado pesado.'
   throw { code: { 401: 'sesion', 403: 'permiso', 409: 'conflicto' }[r.status] || 'unavailable', status: r.status, texto: b.error }
 }
 const emitir = (c) => (oyentes[c] || []).forEach((f) => f({ docs: Object.entries(cache[c] || {}).map(([id, x]) => ({ id, exists: true, data: () => ({ ...x.d, _r: x.r }) })), metadata: { fromCache: false } }))
@@ -73,7 +74,8 @@ const cosas = {
   user: async () => ({ can: async () => true }),
   cuenta: async () => {
     await adentro
-    return { ...yo, aviso: (f) => avisos.push(f), cambiarClave: (f) => { avisoClave = f; pantalla('cambiar') }, salir: async () => { yo = null; await logout().catch(() => {}); location.replace('/') }, accesos: () => api('accesos'), darAcceso: (email, rol) => api('accesos', { method: 'PUT', body: JSON.stringify({ email, rol }) }), enlace: (m) => api('enlace', { method: m }), quitarAcceso: (email) => api('accesos', { method: 'DELETE', body: JSON.stringify({ email }) }) }
+    const refrescar = async () => { marca = ''; if (cargando) await cargando.catch(() => {}); marca = ''; await cargar() }
+    return { ...yo, comprobante: (c, id) => api(`comprobante/${c}/${encodeURIComponent(id)}`, { method: 'POST', body: '{}' }), subir: async (f) => { await api('archivo', { method: 'POST', body: f }); await refrescar() }, borrarArchivo: async (id) => { await api('archivo/' + id, { method: 'DELETE' }); await refrescar() }, aviso: (f) => avisos.push(f), cambiarClave: (f) => { avisoClave = f; pantalla('cambiar') }, salir: async () => { yo = null; await logout().catch(() => {}); location.replace('/') }, accesos: () => api('accesos'), darAcceso: (email, rol) => api('accesos', { method: 'PUT', body: JSON.stringify({ email, rol }) }), enlace: (m) => api('enlace', { method: m }), quitarAcceso: (email) => api('accesos', { method: 'DELETE', body: JSON.stringify({ email }) }) }
   },
 }
 window.claude = { use: async (n) => (cosas[n] ? cosas[n]() : null) }
