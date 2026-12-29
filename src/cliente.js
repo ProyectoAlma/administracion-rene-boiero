@@ -56,7 +56,7 @@ const cosas = {
   user: async () => ({ can: async () => true }),
   cuenta: async () => {
     await adentro
-    return { ...yo, aviso: (f) => avisos.push(f), salir: async () => { yo = null; await logout().catch(() => {}); location.replace('/') }, accesos: () => api('accesos'), darAcceso: (email, rol) => api('accesos', { method: 'PUT', body: JSON.stringify({ email, rol }) }), quitarAcceso: (email) => api('accesos', { method: 'DELETE', body: JSON.stringify({ email }) }) }
+    return { ...yo, aviso: (f) => avisos.push(f), salir: async () => { yo = null; await logout().catch(() => {}); location.replace('/') }, accesos: () => api('accesos'), darAcceso: (email, rol) => api('accesos', { method: 'PUT', body: JSON.stringify({ email, rol }) }), enlace: (m) => api('enlace', { method: m }), quitarAcceso: (email) => api('accesos', { method: 'DELETE', body: JSON.stringify({ email }) }) }
   },
 }
 window.claude = { use: async (n) => (cosas[n] ? cosas[n]() : null) }
