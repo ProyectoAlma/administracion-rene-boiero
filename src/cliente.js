@@ -73,7 +73,7 @@ const cosas = {
   user: async () => ({ can: async () => true }),
   cuenta: async () => {
     await adentro
-    return { ...yo, aviso: (f) => avisos.push(f), salir: async () => { yo = null; await logout().catch(() => {}); location.replace('/') }, accesos: () => api('accesos'), darAcceso: (email, rol) => api('accesos', { method: 'PUT', body: JSON.stringify({ email, rol }) }), enlace: (m) => api('enlace', { method: m }), quitarAcceso: (email) => api('accesos', { method: 'DELETE', body: JSON.stringify({ email }) }) }
+    return { ...yo, aviso: (f) => avisos.push(f), cambiarClave: (f) => { avisoClave = f; pantalla('cambiar') }, salir: async () => { yo = null; await logout().catch(() => {}); location.replace('/') }, accesos: () => api('accesos'), darAcceso: (email, rol) => api('accesos', { method: 'PUT', body: JSON.stringify({ email, rol }) }), enlace: (m) => api('enlace', { method: m }), quitarAcceso: (email) => api('accesos', { method: 'DELETE', body: JSON.stringify({ email }) }) }
   },
 }
 window.claude = { use: async (n) => (cosas[n] ? cosas[n]() : null) }
@@ -84,9 +84,10 @@ const P = {
   crear: ['Crear mi acceso', 'Crear acceso', ['email', 'nueva'], [['entrar', 'Ya tengo acceso']], 'Usá el email que cargó la administración. Te llega un correo para confirmarlo.'],
   olvido: ['Recuperar la contraseña', 'Mandarme el correo', ['email'], [['entrar', 'Volver']]],
   clave: ['Elegí tu contraseña', 'Guardar y entrar', ['nueva'], []],
+  cambiar: ['Cambiar mi contraseña', 'Guardar', ['nueva'], [['cerrar', 'Cancelar']]],
   sin: ['Sin acceso', 'Probar de nuevo', [], [['salir', 'Entrar con otro email']]],
 }
-let modo = 'entrar', invitacion = null
+let avisoClave = null, modo = 'entrar', invitacion = null
 function pantalla(m, texto = '') {
   modo = m
   const [t, boton, campos, enlaces, ayuda] = P[m], mail = $('a-email')?.value || ''
@@ -94,6 +95,7 @@ function pantalla(m, texto = '') {
 ${campos.includes('email') ? '<label>Email<input id="a-email" type="email" autocomplete="username" required></label>' : ''}
 ${campos.includes('clave') ? '<label>Contraseña<input id="a-clave" type="password" autocomplete="current-password" required></label>' : ''}
 ${campos.includes('nueva') ? '<label>Contraseña nueva, de 10 caracteres o más<input id="a-clave" type="password" autocomplete="new-password" minlength="10" required></label>' : ''}
+${campos.includes('clave') || campos.includes('nueva') ? '<label class="ver"><input id="a-ver" type="checkbox"> Mostrar contraseña</label>' : ''}
 <p id="a-msg" role="status"></p><button class="pri" id="a-ok">${boton}</button><div class="row">${enlaces.map(([k, x]) => `<button type="button" class="lk" data-m="${k}">${x}</button>`).join('')}</div>`
   if ($('a-email')) $('a-email').value = mail
   $('a-msg').textContent = texto
@@ -105,7 +107,10 @@ const claro = (e) => {
   if (s === 429 || /rate limit/i.test(t)) return 'Ya se mandó un correo hace poco. Revisá tu bandeja y el spam, y esperá 15 minutos antes de pedir otro.'
   if (/not confirmed/i.test(t)) return 'Falta confirmar tu email. Abrí el enlace del correo que te llegó.'
   if (/already|registered/i.test(t)) return 'Ese email ya tiene un acceso creado. Entrá o recuperá la contraseña.'
-  if (/invalid|expired|not found/i.test(t) || s === 400 || s === 401) return modo === 'entrar' ? 'El email o la contraseña no coinciden.' : 'El enlace venció o ya se usó. Pedí uno nuevo.'
+  if (modo === 'entrar' && /no user found|password invalid|invalid_grant|invalid email or password/i.test(t)) return 'El email o la contraseña no coinciden. Tocá "Mostrar contraseña" para revisarla, o "Olvidé mi contraseña" para elegir otra.'
+  if (modo === 'cambiar') return s === 401 ? 'Tu sesión venció. Salí, volvé a entrar y probá de nuevo.' : 'No se pudo cambiar. Usá una distinta a la actual y probá de nuevo.'
+  if (modo === 'entrar') return `No se pudo iniciar la sesión${s ? ` (código ${s})` : ''}. Probá de nuevo en un momento.`
+  if (/invalid|expired|not found/i.test(t) || s === 400 || s === 401) return 'El enlace venció o ya se usó. Pedí uno nuevo.'
   if (s === 404) return 'El ingreso con usuario todavía no está activado en Netlify.'
   return 'No se pudo completar. Probá de nuevo en un momento.'
 }
@@ -114,11 +119,13 @@ async function ingresar() {
   if (antes && antes !== r.email) return location.reload()
   yo = r; $('acceso').close(); entrar(); if (antes) sincronizar()
 }
-$('acceso').addEventListener('cancel', (e) => e.preventDefault())
+$('acceso').addEventListener('cancel', (e) => { if (modo !== 'cambiar') e.preventDefault() })
 $('acceso').addEventListener('click', async (e) => {
   const m = e.target.closest('[data-m]')?.dataset.m
+  if (m === 'cerrar') return $('acceso').close()
   if (m === 'salir') { await logout().catch(() => {}); pantalla('entrar') } else if (m) pantalla(m)
 })
+$('acceso-c').addEventListener('change', (e) => { if (e.target.id === 'a-ver') $('a-clave').type = e.target.checked ? 'text' : 'password' })
 $('acceso-c').addEventListener('submit', async (e) => {
   e.preventDefault()
   const mail = $('a-email')?.value.trim().toLowerCase(), clave = $('a-clave')?.value, b = $('a-ok')
@@ -127,6 +134,7 @@ $('acceso-c').addEventListener('submit', async (e) => {
     if (modo === 'olvido') { await requestPasswordRecovery(mail); return pantalla('entrar', 'Si ese email tiene acceso, te llega un correo para elegir otra contraseña.') }
     if (modo === 'crear') { const u = await signup(mail, clave); if (!u.confirmedAt) return pantalla('entrar', 'Te mandamos un correo. Abrí el enlace para confirmar tu email y después entrá.') }
     if (modo === 'entrar') await login(mail, clave)
+    if (modo === 'cambiar') { await renovar(); await updateUser({ password: clave }); $('acceso').close(); return avisoClave?.() }
     if (modo === 'clave') { if (invitacion) { await acceptInvite(invitacion, clave); invitacion = null } else await updateUser({ password: clave }) }
     await ingresar()
   } catch (x) {
