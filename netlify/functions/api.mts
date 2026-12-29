@@ -1,0 +1,101 @@
+import type { Config } from "@netlify/functions";
+import { getDatabase } from "@netlify/database";
+import { getUser, verifyRequestOrigin } from "@netlify/identity";
+
+const COLS = ["contactos", "turnos", "eventos", "inscripciones", "movimientos", "equipo", "pagos", "seguimientos", "ajustes"];
+// Sólo la administración escribe estas colecciones, y sólo ella lee "pagos".
+const SOLO_ADMIN = ["equipo", "pagos", "ajustes"];
+// Lo que el resto del equipo ve de cada compañero. Lo demás (sueldo, notas) no sale del servidor.
+const EQUIPO_PUBLICO = ["nombre", "rol", "unidad", "pais", "whatsapp", "email", "estado"];
+
+const json = (cuerpo: unknown, status = 200, extra: Record<string, string> = {}) =>
+  Response.json(cuerpo, { status, headers: { "Cache-Control": "private, no-store", ...extra } });
+const error = (status: number, texto: string) => json({ error: texto }, status);
+const q = async (sql: string, p: unknown[] = []): Promise<any[]> => (await getDatabase().pool.query(sql, p)).rows;
+
+async function quien(): Promise<{ email: string; rol: "admin" | "equipo" } | Response> {
+  const u = await getUser();
+  if (!u?.email) return error(401, "Iniciá sesión para seguir.");
+  if (!u.confirmedAt) return error(503, "No se pudo verificar tu email. Probá de nuevo en un momento.");
+  const email = u.email.trim().toLowerCase();
+  const fijos = (Netlify.env.get("ADMIN_EMAILS") || "").toLowerCase().split(",").map((x) => x.trim()).filter(Boolean);
+  if (fijos.includes(email)) return { email, rol: "admin" };
+  const [a] = await q("SELECT rol FROM accesos WHERE email = $1", [email]);
+  return a ? { email, rol: a.rol } : error(403, `El email ${email} todavía no tiene acceso. Pedíselo a la administración.`);
+}
+
+async function leerCuerpo(req: Request): Promise<any> {
+  const t = await req.text();
+  if (t.length > 64_000) throw error(413, "El registro es demasiado largo.");
+  let b: any;
+  try { b = JSON.parse(t); } catch { throw error(400, "Los datos no llegaron bien."); }
+  if (!b || typeof b !== "object" || Array.isArray(b)) throw error(400, "Los datos no llegaron bien.");
+  return b;
+}
+
+async function atender(req: Request): Promise<Response> {
+  if (req.method !== "GET") {
+    try { verifyRequestOrigin(req); } catch { return error(403, "Pedido rechazado."); }
+  }
+  const yo = await quien();
+  if (yo instanceof Response) return yo;
+  const admin = yo.rol === "admin";
+  const [, , ruta, col, id, sobra] = new URL(req.url).pathname.split("/").map(decodeURIComponent);
+
+  if (ruta === "yo" && req.method === "GET") return json(yo);
+
+  if (ruta === "accesos") {
+    if (!admin) return error(403, "Sólo la administración maneja los accesos.");
+    if (req.method === "GET") return json(await q("SELECT email, rol FROM accesos ORDER BY email"));
+    const b = await leerCuerpo(req);
+    const email = String(b.email || "").trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) return error(400, "Ese email no es válido.");
+    if (req.method === "DELETE") { await q("DELETE FROM accesos WHERE email = $1", [email]); return json({ ok: true }); }
+    if (req.method !== "PUT" || !["admin", "equipo"].includes(b.rol)) return error(400, "Elegí un tipo de acceso.");
+    await q("INSERT INTO accesos (email, rol, autor) VALUES ($1, $2, $3) ON CONFLICT (email) DO UPDATE SET rol = $2, autor = $3", [email, b.rol, yo.email]);
+    return json({ ok: true });
+  }
+
+  if (ruta !== "datos") return error(404, "No existe.");
+
+  if (req.method === "GET" && !col) {
+    const [m] = await q("SELECT count(*) AS n, coalesce(sum(rev), 0) AS r, coalesce(extract(epoch FROM max(actualizado)), 0) AS t FROM registros");
+    const marca = `"${yo.rol}-${m.n}-${m.r}-${m.t}"`;
+    if (req.headers.get("x-marca") === marca) return json({ marca, igual: true });
+    const filas = await q("SELECT coleccion AS c, id, rev, datos FROM registros" + (admin ? "" : " WHERE coleccion <> 'pagos'"));
+    if (!admin) for (const f of filas) if (f.c === "equipo") f.datos = Object.fromEntries(EQUIPO_PUBLICO.filter((k) => k in f.datos).map((k) => [k, f.datos[k]]));
+    return json({ marca, filas });
+  }
+
+  if (!COLS.includes(col) || !/^[\w-]{1,64}$/.test(id || "") || sobra !== undefined) return error(400, "Registro no válido.");
+  if (!admin && SOLO_ADMIN.includes(col)) return error(403, "Esto sólo lo puede cambiar la administración.");
+
+  if (req.method === "DELETE") {
+    await q("DELETE FROM registros WHERE coleccion = $1 AND id = $2", [col, id]);
+    return json({ ok: true });
+  }
+  if (req.method !== "PUT") return error(405, "No permitido.");
+
+  const { datos, rev } = await leerCuerpo(req);
+  if (!datos || typeof datos !== "object" || Array.isArray(datos)) return error(400, "Los datos no llegaron bien.");
+  const d = JSON.stringify(datos);
+  const [r] = Number.isInteger(rev)
+    ? await q("UPDATE registros SET datos = $3, rev = rev + 1, autor = $4, actualizado = now() WHERE coleccion = $1 AND id = $2 AND rev = $5 RETURNING rev", [col, id, d, yo.email, rev])
+    : await q("INSERT INTO registros (coleccion, id, datos, autor) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING RETURNING rev", [col, id, d, yo.email]);
+  if (r) return json({ rev: r.rev });
+  // Un reintento de algo que ya se había guardado no es un conflicto.
+  const [ya] = await q("SELECT rev FROM registros WHERE coleccion = $1 AND id = $2 AND datos = $3::jsonb", [col, id, d]);
+  return ya ? json({ rev: ya.rev }) : error(409, "Otra persona cambió este registro mientras lo editabas. Cerralo y volvé a abrirlo para ver la última versión.");
+}
+
+export default async (req: Request) => {
+  try {
+    return await atender(req);
+  } catch (e) {
+    if (e instanceof Response) return e;
+    console.error("api", (e as Error)?.message);
+    return error(503, "El servidor no respondió. Probá de nuevo.");
+  }
+};
+
+export const config: Config = { path: "/api/*" };
