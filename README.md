@@ -9,4 +9,6 @@ Sistema de gestión interno: contactos, agenda, eventos, caja y equipo.
 
 Variable en Netlify: `ADMIN_EMAILS`, emails con acceso de administración separados por coma. El resto se maneja desde Ajustes.
 
+En Netlify Identity, no activar la confirmación automática de emails: los permisos dependen de que cada email esté verificado.
+
 No subir datos reales de contactos ni sueldos a este repositorio.

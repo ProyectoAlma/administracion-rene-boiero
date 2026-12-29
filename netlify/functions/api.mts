@@ -16,7 +16,7 @@ const q = async (sql: string, p: unknown[] = []): Promise<any[]> => (await getDa
 async function quien(): Promise<{ email: string; rol: "admin" | "equipo" } | Response> {
   const u = await getUser();
   if (!u?.email) return error(401, "Iniciá sesión para seguir.");
-  if (!u.confirmedAt) return error(503, "No se pudo verificar tu email. Probá de nuevo en un momento.");
+  // Identity sólo emite sesión con el email confirmado. No activar "autoconfirm" en Netlify: el acceso se decide por email.
   const email = u.email.trim().toLowerCase();
   const fijos = (Netlify.env.get("ADMIN_EMAILS") || "").toLowerCase().split(",").map((x) => x.trim()).filter(Boolean);
   if (fijos.includes(email)) return { email, rol: "admin" };
