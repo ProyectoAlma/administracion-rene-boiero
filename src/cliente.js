@@ -6,13 +6,30 @@ const cache = {}, oyentes = {}, avisos = []
 let marca = '', yo = null, entrar
 const adentro = new Promise((r) => (entrar = r))
 
-async function api(ruta, op = {}) {
+// La sesión vence cada hora y la cookie puede faltar al volver. getUser() borraría la sesión en ese caso,
+// así que primero se repone la cookie con lo guardado en este navegador y se renueva si hace falta.
+let renovando = null
+const renovar = () => (renovando ??= (async () => {
+  let repuesta = false
+  try {
+    const t = JSON.parse(localStorage.getItem('gotrue.user'))?.token
+    if (t?.access_token && !/(?:^|; )nf_jwt=/.test(document.cookie)) {
+      document.cookie = `nf_jwt=${encodeURIComponent(t.access_token)}; path=/; secure; samesite=lax`
+      if (t.refresh_token) document.cookie = `nf_refresh=${encodeURIComponent(t.refresh_token)}; path=/; secure; samesite=lax`
+      repuesta = true
+    }
+    return !!(await refreshSession()) || repuesta
+  } catch { return false }
+})().finally(() => (renovando = null)))
+
+async function api(ruta, op = {}, otra = true) {
   let r
   try {
     r = await fetch('/api/' + ruta, { ...op, headers: { 'Content-Type': 'application/json', ...op.headers }, credentials: 'same-origin', cache: 'no-store' })
   } catch { throw { code: 'unavailable', texto: 'No hay conexión. Lo que escribiste sigue acá: probá de nuevo.' } }
   const b = await r.json().catch(() => ({}))
   if (r.ok) return b
+  if (r.status === 401 && yo && otra && (await renovar())) return api(ruta, op, false)
   if (r.status === 401 && yo) pantalla('entrar', 'Tu sesión venció. Entrá de nuevo para seguir donde estabas.')
   throw { code: { 401: 'sesion', 403: 'permiso', 409: 'conflicto' }[r.status] || 'unavailable', status: r.status, texto: b.error }
 }
@@ -123,7 +140,7 @@ $('acceso-c').addEventListener('submit', async (e) => {
     if (r?.type === 'invite') { invitacion = r.token; return pantalla('clave') }
     if (r?.type === 'recovery') return pantalla('clave')
   } catch { return pantalla('entrar', 'El enlace venció o ya se usó. Pedí uno nuevo.') }
+  await renovar()
   if (!(await getUser())) return pantalla('entrar')
-  await refreshSession().catch(() => {})
   try { await ingresar() } catch (x) { x?.code === 'permiso' ? pantalla('sin', x.texto) : pantalla('entrar', x?.code === 'sesion' ? '' : claro(x)) }
 })()
