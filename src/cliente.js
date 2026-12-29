@@ -83,7 +83,7 @@ window.claude = { use: async (n) => (cosas[n] ? cosas[n]() : null) }
 /* ---------- pantalla de ingreso ---------- */
 const P = {
   entrar: ['Entrar', 'Entrar', ['email', 'clave'], [['crear', 'Es mi primera vez'], ['olvido', 'Olvidé mi contraseña']]],
-  crear: ['Crear mi acceso', 'Crear acceso', ['email', 'nueva'], [['entrar', 'Ya tengo acceso']], 'Usá el email que cargó la administración. Te llega un correo para confirmarlo.'],
+  crear: ['Crear mi acceso', 'Crear acceso', ['email', 'nueva'], [['entrar', 'Ya tengo acceso']], 'Te llega un correo para confirmarlo y después la administración te autoriza.'],
   olvido: ['Recuperar la contraseña', 'Mandarme el correo', ['email'], [['entrar', 'Volver']]],
   clave: ['Elegí tu contraseña', 'Guardar y entrar', ['nueva'], []],
   cambiar: ['Cambiar mi contraseña', 'Guardar', ['nueva'], [['cerrar', 'Cancelar']]],
@@ -107,11 +107,16 @@ const claro = (e) => {
   const t = String(e?.texto || e?.message || ''), s = e?.status
   if (e?.texto) return e.texto
   if (s === 429 || /rate limit/i.test(t)) return 'Ya se mandó un correo hace poco. Revisá tu bandeja y el spam, y esperá 15 minutos antes de pedir otro.'
-  if (/not confirmed/i.test(t)) return 'Falta confirmar tu email. Abrí el enlace del correo que te llegó.'
+  if (/not confirmed/i.test(t)) return 'Falta confirmar tu email. Abrí el enlace del correo que te llegó (viene en inglés, mirá también en spam). Si no lo encontrás, tocá "Olvidé mi contraseña".'
   if (/already|registered/i.test(t)) return 'Ese email ya tiene un acceso creado. Entrá o recuperá la contraseña.'
   if (modo === 'entrar' && /no user found|password invalid|invalid_grant|invalid email or password/i.test(t)) return 'El email o la contraseña no coinciden. Tocá "Mostrar contraseña" para revisarla, o "Olvidé mi contraseña" para elegir otra.'
   if (modo === 'cambiar') return s === 401 ? 'Tu sesión venció. Salí, volvé a entrar y probá de nuevo.' : 'No se pudo cambiar. Usá una distinta a la actual y probá de nuevo.'
   if (modo === 'entrar') return `No se pudo iniciar la sesión${s ? ` (código ${s})` : ''}. Probá de nuevo en un momento.`
+  if (modo === 'crear') {
+    if (/password/i.test(t)) return 'Esa contraseña no se aceptó. Probá con otra más larga, con letras y números.'
+    if (/email|address/i.test(t)) return 'Revisá el email: parece que tiene un error.'
+    return `No se pudo crear el acceso${s ? ` (código ${s})` : ''}. Probá de nuevo en un momento.`
+  }
   if (/invalid|expired|not found/i.test(t) || s === 400 || s === 401) return 'El enlace venció o ya se usó. Pedí uno nuevo.'
   if (s === 404) return 'El ingreso con usuario todavía no está activado en Netlify.'
   return 'No se pudo completar. Probá de nuevo en un momento.'
@@ -134,7 +139,7 @@ $('acceso-c').addEventListener('submit', async (e) => {
   b.disabled = true; $('a-msg').textContent = ''
   try {
     if (modo === 'olvido') { await requestPasswordRecovery(mail); return pantalla('entrar', 'Si ese email tiene acceso, te llega un correo para elegir otra contraseña.') }
-    if (modo === 'crear') { const u = await signup(mail, clave); if (!u.confirmedAt) return pantalla('entrar', 'Te mandamos un correo. Abrí el enlace para confirmar tu email y después entrá.') }
+    if (modo === 'crear') { const u = await signup(mail, clave); if (!u.confirmedAt) return pantalla('entrar', `Falta un paso: te mandamos un correo a ${mail}. Abrí el enlace que trae para confirmar tu email y después entrá acá. Llega en inglés; si no lo ves, mirá en spam.`) }
     if (modo === 'entrar') await login(mail, clave)
     if (modo === 'cambiar') { await renovar(); await updateUser({ password: clave }); $('acceso').close(); return avisoClave?.() }
     if (modo === 'clave') { if (invitacion) { await acceptInvite(invitacion, clave); invitacion = null } else await updateUser({ password: clave }) }
@@ -149,7 +154,7 @@ $('acceso-c').addEventListener('submit', async (e) => {
     const r = await handleAuthCallback()
     if (r?.type === 'invite') { invitacion = r.token; return pantalla('clave') }
     if (r?.type === 'recovery') return pantalla('clave')
-  } catch { return pantalla('entrar', 'El enlace venció o ya se usó. Pedí uno nuevo.') }
+  } catch { return pantalla('entrar', 'Ese enlace venció o ya se usó. Si ya confirmaste tu email, entrá con tu contraseña. Si no, tocá "Olvidé mi contraseña".') }
   await renovar()
   if (!(await getUser())) return pantalla('entrar')
   try { await ingresar() } catch (x) { x?.code === 'permiso' ? pantalla('sin', x.texto) : pantalla('entrar', x?.code === 'sesion' ? '' : claro(x)) }

@@ -2,7 +2,7 @@
 import http from 'node:http';import fs from 'node:fs';import path from 'node:path';import {execSync} from 'node:child_process';
 import {build} from 'esbuild';import {NetlifyDB} from '@netlify/database-dev';
 const db=new NetlifyDB();process.env.NETLIFY_DB_URL=await db.start();await db.applyMigrations('./netlify/database/migrations');
-process.env.ADMIN_EMAILS='jefa@prueba.test';globalThis.Netlify={env:{get:k=>process.env[k]}};
+process.env.ADMIN_EMAILS='jefa@prueba.test';process.env.PREAUTORIZADOS='previa@prueba.test';globalThis.Netlify={env:{get:k=>process.env[k]}};
 execSync('node build.mjs',{env:{...process.env,IDENTIDAD_PRUEBA:path.resolve('prueba/identidad.js')},stdio:'inherit'});
 await build({entryPoints:['netlify/functions/api.mts'],bundle:true,platform:'node',format:'esm',outfile:'prueba/tmp/api.mjs',external:['@netlify/database'],alias:{'@netlify/blobs':path.resolve('prueba/blobs.js'),'@netlify/identity':path.resolve('prueba/identidad-servidor.js')}});
 const api=(await import(path.resolve('prueba/tmp/api.mjs'))).default;

@@ -25,7 +25,20 @@ async function quien(): Promise<{ email: string; rol: "admin" | "equipo" } | Res
   const fijos = (Netlify.env.get("ADMIN_EMAILS") || "").toLowerCase().split(",").map((x) => x.trim()).filter(Boolean);
   if (fijos.includes(email)) return { email, rol: "admin" };
   const [a] = await q("SELECT rol FROM accesos WHERE email = $1", [email]);
-  return a ? { email, rol: a.rol } : error(403, `El email ${email} todavía no tiene acceso. Pedíselo a la administración.`);
+  if (a) return { email, rol: a.rol };
+  // La primera vez queda un pedido para que la administración lo autorice.
+  const [nueva] = await q("INSERT INTO solicitudes (email) VALUES ($1) ON CONFLICT (email) DO NOTHING RETURNING email", [email]);
+  // PREAUTORIZADOS vale una sola vez por email: si después se quita el acceso, no vuelve solo.
+  const previos = (Netlify.env.get("PREAUTORIZADOS") || "").toLowerCase().split(",").map((x) => x.trim());
+  if (nueva && previos.includes(email)) {
+    await q("INSERT INTO accesos (email, rol, autor) VALUES ($1, 'equipo', 'preautorizado') ON CONFLICT (email) DO NOTHING", [email]);
+    await q("UPDATE solicitudes SET estado = 'autorizado' WHERE email = $1", [email]);
+    return { email, rol: "equipo" };
+  }
+  const [s] = await q("SELECT estado FROM solicitudes WHERE email = $1", [email]);
+  return error(403, s?.estado === "pide"
+    ? `Tu email ${email} ya está confirmado y el pedido de acceso le llegó a la administración. Cuando te autoricen, tocá "Probar de nuevo".`
+    : `El email ${email} no tiene acceso. Pedíselo a la administración.`);
 }
 
 async function leerCuerpo(req: Request): Promise<any> {
@@ -128,13 +141,20 @@ async function atender(req: Request, ctx?: Context): Promise<Response> {
 
   if (ruta === "accesos") {
     if (!admin) return error(403, "Sólo la administración maneja los accesos.");
-    if (req.method === "GET") return json(await q("SELECT email, rol FROM accesos ORDER BY email"));
+    if (req.method === "GET") return json([
+      ...await q("SELECT s.email, 'pide' AS rol FROM solicitudes s WHERE s.estado = 'pide' AND NOT EXISTS (SELECT 1 FROM accesos a WHERE a.email = s.email) ORDER BY s.creado LIMIT 50"),
+      ...await q("SELECT email, rol FROM accesos ORDER BY email"),
+    ]);
     const b = await leerCuerpo(req);
     const email = String(b.email || "").trim().toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) return error(400, "Ese email no es válido.");
-    if (req.method === "DELETE") { await q("DELETE FROM accesos WHERE email = $1", [email]); return json({ ok: true }); }
+    if (req.method === "DELETE") {
+      await q("DELETE FROM accesos WHERE email = $1", [email]);
+      await q("INSERT INTO solicitudes (email, estado) VALUES ($1, 'quitado') ON CONFLICT (email) DO UPDATE SET estado = 'quitado'", [email]);
+      return json({ ok: true }); }
     if (req.method !== "PUT" || !["admin", "equipo"].includes(b.rol)) return error(400, "Elegí un tipo de acceso.");
     await q("INSERT INTO accesos (email, rol, autor) VALUES ($1, $2, $3) ON CONFLICT (email) DO UPDATE SET rol = $2, autor = $3", [email, b.rol, yo.email]);
+    await q("UPDATE solicitudes SET estado = 'autorizado' WHERE email = $1", [email]);
     return json({ ok: true });
   }
 
